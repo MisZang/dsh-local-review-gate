@@ -10,6 +10,7 @@
           - { tools: ['screen_observe', 'computer_do', 'job_list', 'job_output', 'list_agents', 'schedule_list', 'schedule_view'], action: allow, note: observational }
           - { tools: ['ask_user_question', 'wait_agent'], action: allow, note: consult the human or wait on agent messages, zero side effects }
           - { tools: ['subagent', 'subagent_fork', 'send_message', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'], action: allow, note: in-session delegation, messaging and metadata reads, zero host side effects }
+          - { tools: ['skill', 'read_image', 'enhance_prompt', 'find_inspiration', 'job_kill'], action: allow, note: context and reference reads, in-session job control, zero side effects }
         commandAllow:
           - pwsh
           - bash

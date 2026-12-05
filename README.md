@@ -70,6 +70,9 @@ dsh plugin add github:MisZang/dsh-local-review-gate
       - tools: ['read', 'glob', 'grep', 'write', 'edit']
         action: allow            # allow / deny / unsure
         note: workspace-local work
+      - tools: ['mcp__github__get_*', 'mcp__github__list_*']   # 只匹配读操作
+        action: allow
+        note: read-only MCP queries; writes stay gated
     commandAllow: ['pwsh', 'bash']   # 适用命令白名单的 shell 工具
     commandPatterns:             # 每条 shell 语句都必须命中其一（前缀匹配，星号结尾）
       - 'git *'
@@ -117,6 +120,7 @@ dsh plugin add github:MisZang/dsh-local-review-gate
 
 ### 版本记录
 
+- **1.3.1** — 默认规则新增上下文读取类工具（`skill` / `read_image` / `enhance_prompt` / `find_inspiration` / `job_kill`）
 - **1.3.0** — 默认规则新增会话内委派与元数据读取工具（`subagent` / `send_message` / MCP 资源列表读取），零主机副作用
 - **1.2.0** — 修复默认 denyPatterns 的 YAML 转义失效问题；`ask_user_question` / `wait_agent` 加入默认放行规则；补充元数据与文档
 - **1.1.0** — 设置卡片、`local_review_setup` 运维工具、host 模式线上审查
@@ -181,7 +185,7 @@ The reviewer model must answer with exactly one JSON object:
 
 ### Configuration
 
-See the YAML reference in the 中文 section above — field names are identical. **YAML escaping warning**: in unquoted/single-quoted scalars write single backslashes (`rm\s+`); inside double quotes YAML eats one level, so `\\s`. A pattern written with doubled backslashes in a single-quoted scalar compiles to a regex matching a literal backslash-s — the rule never fires (this shipped broken in v1.1.0 defaults).
+See the YAML reference in the 中文 section above — field names are identical. **YAML escaping warning**: in unquoted/single-quoted scalars write single backslashes (`rm\s+`); inside double quotes YAML eats one level, so `\\s`. A pattern written with doubled backslashes in a single-quoted scalar compiles to a regex matching a literal backslash-s — the rule never fires (this shipped broken in v1.1.0 defaults). Tool-name rules accept globs — `mcp__github__get_*` matches every read-only GitHub query while every write tool stays gated.
 
 ### Privacy
 
@@ -189,6 +193,7 @@ Review requests contain only the **tool name and its argument JSON** — never c
 
 ### Changelog
 
+- **1.3.1** — default rules now also allow context-read tools (`skill` / `read_image` / `enhance_prompt` / `find_inspiration` / `job_kill`)
 - **1.3.0** — default rules now also allow in-session delegation and metadata-read tools (`subagent` / `send_message` / MCP resource listing), zero host side effects
 - **1.2.0** — fix default denyPatterns YAML-escaping failure; allow `ask_user_question` / `wait_agent` by default; metadata + docs
 - **1.1.0** — settings card, `local_review_setup` ops tool, host-mode online review
