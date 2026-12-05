@@ -36,11 +36,15 @@ DeepSeek Harness（DSH）的**三层自动审查门**插件。AI 每次调用工
 
 ### 安装
 
+纯 JS 插件，无需构建，直接从 GitHub 源安装：
+
 ```sh
-dshmarket install MisZang/dsh-local-review-gate
+dsh plugin add github:MisZang/dsh-local-review-gate
 ```
 
-或在 DSH 插件市场搜索 `local-review-gate`。
+安装后刷新页面即可生效，无需重启 DSH。
+
+> 想在插件市场里搜到它：市场目录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 维护，需要在那里提交一个 PR 收录本插件（收录后市场与官网自动同步）。
 
 ### 审查协议
 
@@ -151,9 +155,15 @@ tool call
 
 ### Install
 
+Pure JavaScript, no build step — install straight from the GitHub source:
+
 ```sh
-dshmarket install MisZang/dsh-local-review-gate
+dsh plugin add github:MisZang/dsh-local-review-gate
 ```
+
+Refresh the page after installing; no DSH restart needed.
+
+> To see it in the plugin market search: the catalog is curated at [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) — open a PR there to add this plugin (market and site pick it up automatically once merged).
 
 ### Review protocol
 
