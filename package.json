@@ -1,0 +1,24 @@
+{
+  "name": "@miszang/dsh-local-review-gate",
+  "version": "1.2.0",
+  "description": "Three-hop local auto-review gate for DeepSeek Harness: deterministic rules, then a local Ollama model, then an online reviewer model, then the human. Fail closed.",
+  "license": "Apache-2.0",
+  "author": "MisZang",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MisZang/dsh-local-review-gate.git"
+  },
+  "keywords": ["deepseek-harness", "dsh-plugin", "review-gate", "approval", "safety"],
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md", "LICENSE"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-settings"] }
+  }
+}
