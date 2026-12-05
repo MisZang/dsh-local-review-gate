@@ -120,8 +120,10 @@ dsh plugin add github:MisZang/dsh-local-review-gate
 
 1. 下载 [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases) 的 `llama-bXXXX-bin-win-cuda-12.4-x64.zip` 与配套 `cudart-llama-bin-win-cuda-12.4-x64.zip`，解压到同一 `bin\` 目录（国内可经 gh-proxy 类镜像加速）
 2. 下载模型 GGUF（推荐 `qwen2.5-3b-instruct-q4_k_m.gguf`，HuggingFace 或国内 ModelScope 镜像）放入 `models\`
-3. 启动：`bin\llama-server.exe -m models\qwen2.5-3b-instruct-q4_k_m.gguf --alias qwen2.5-3b --host 127.0.0.1 --port 8756 -ngl 99 -c 2048`（RTX 3070 上全链路判定约 300–500ms）
+3. 启动：`bin\llama-server.exe -m models\qwen2.5-3b-instruct-q4_k_m.gguf --alias qwen2.5-3b --host 127.0.0.1 --port 8756 -ngl 99 -c 2048 --log-file gate-llm.log`（RTX 3070 上全链路判定约 300–500ms；窗口可隐藏，日志落盘 `gate-llm.log`）
 4. 审查门配置 `local.url: http://127.0.0.1:8756`、`local.model: qwen2.5-3b`
+
+> ⚠️ **杀软提示**：用 `-WindowStyle Hidden` 隐藏窗口启动可能被火绒等 HIPS 类杀软**静默删除启动脚本**（实测）。若脚本莫名消失：把 `tools\gate-llm\` 目录加入杀软信任区，或退回 `start /min` 最小化方式（牺牲一点桌面整洁）。
 
 **随 DSH 自启停**（看门狗）：一个计划任务每分钟跑一次单发状态检查（wscript 包 PowerShell，无窗口闪现）——
 
@@ -214,8 +216,10 @@ The local hop only needs an OpenAI-compatible `/v1/chat/completions` endpoint �
 
 1. Unpack `llama-bXXXX-bin-win-cuda-12.4-x64.zip` + the matching `cudart-*.zip` from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) into one `bin\` folder
 2. Put a model GGUF into `models\` (recommended: `qwen2.5-3b-instruct-q4_k_m.gguf` from HuggingFace or the ModelScope mirror)
-3. Start: `bin\llama-server.exe -m models\qwen2.5-3b-instruct-q4_k_m.gguf --alias qwen2.5-3b --host 127.0.0.1 --port 8756 -ngl 99 -c 2048` (~300–500ms per verdict on an RTX 3070)
+3. Start: `bin\llama-server.exe -m models\qwen2.5-3b-instruct-q4_k_m.gguf --alias qwen2.5-3b --host 127.0.0.1 --port 8756 -ngl 99 -c 2048 --log-file gate-llm.log` (~300–500ms per verdict on an RTX 3070; the window can be hidden, logs land in `gate-llm.log`)
 4. Point the gate at it: `local.url: http://127.0.0.1:8756`, `local.model: qwen2.5-3b`
+
+> ⚠️ **Antivirus note**: launching with a hidden window can get your start script **silently deleted** by HIPS-class AV (Huorong in our testing). If the script vanishes: add the `tools\gate-llm\` folder to your AV's trust list, or fall back to `start /min`.
 
 **Start/stop with DSH** (watchdog): a scheduled task runs a stateless check every minute (wscript-wrapped PowerShell, no console flash) — DSH running + llama missing → start it (recording its PID); DSH gone for > 90s → stop only the managed instance (never one you started by hand; covers crashes too). Register with `Register-ScheduledTask` on a 1-minute repetition; undo with `Unregister-ScheduledTask -TaskName 'gate-llm-watchdog'`.
 
