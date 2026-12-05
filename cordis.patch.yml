@@ -1,0 +1,93 @@
+- insert:
+    - id: local-review-gate
+      name: '@miszang/dsh-local-review-gate'
+      config:
+        defaultAction: unsure
+        rules:
+          - { tools: ['read', 'glob', 'grep', 'write', 'edit', 'todo_write', 'get_goal', 'update_goal', 'working_directory', 'load_workspace_dependencies', 'present', 'local_review_setup'], action: allow, note: workspace-local work }
+          - { tools: ['web_search', 'web_fetch', 'view_canvas', 'canvas_state'], action: allow, note: public reads }
+          - { tools: ['bcdp_help', 'bcdp_page_info', 'bcdp_snapshot', 'bcdp_screenshot', 'bcdp_tab'], action: allow, note: browser reads }
+          - { tools: ['screen_observe', 'computer_do', 'job_list', 'job_output', 'list_agents', 'schedule_list', 'schedule_view'], action: allow, note: observational }
+          - { tools: ['ask_user_question', 'wait_agent'], action: allow, note: consult the human or wait on agent messages, zero side effects }
+        commandAllow:
+          - pwsh
+          - bash
+        commandPatterns:
+          # ---- reads / info ----
+          - 'dir *'
+          - 'ls *'
+          - 'Get-ChildItem *'
+          - 'tree *'
+          - 'type *'
+          - 'cat *'
+          - 'Get-Content *'
+          - 'more *'
+          - 'pwd'
+          - 'Get-Location'
+          - 'ver'
+          - 'systeminfo'
+          - 'ipconfig'
+          - 'tasklist'
+          - 'where *'
+          - 'where.exe *'
+          - 'Get-Command *'
+          - 'echo *'
+          - 'Write-Output *'
+          - 'cls'
+          - 'Clear-Host'
+          - 'Get-Help *'
+          - 'findstr *'
+          # ---- toolchains ----
+          - 'git *'
+          - 'npm *'
+          - 'npx *'
+          - 'pnpm *'
+          - 'yarn *'
+          - 'bun *'
+          - 'node *'
+          - 'python *'
+          - 'py *'
+          - 'pip *'
+          - 'dotnet *'
+          - 'go *'
+          - 'java *'
+          - 'javac *'
+          - 'mvn *'
+          - 'gradle *'
+          - 'code *'
+          # ---- file mutations ----
+          - 'mkdir *'
+          - 'md *'
+          - 'New-Item *'
+          - 'copy *'
+          - 'cp *'
+          - 'Copy-Item *'
+          - 'xcopy *'
+          - 'move *'
+          - 'mv *'
+          - 'Move-Item *'
+          - 'ren *'
+          - 'rename *'
+          - 'Rename-Item *'
+          - 'cd *'
+          - 'chdir *'
+          - 'Set-Location *'
+        denyPatterns:
+          - 'rm\s+(-[a-zA-Z]*r[a-zA-Z]*f|/s /q)'
+          - 'Remove-Item\s+[^\n]*-Recurse[^\n]*-Force'
+          - 'format\s+[a-zA-Z]:'
+          - 'reg\s+delete'
+          - 'git\s+push\s+[^\n]*--force'
+        local:
+          enabled: true
+          url: http://127.0.0.1:11434
+          model: ''
+          timeoutMs: 8000
+        online:
+          enabled: true
+          mode: host
+          provider: deepseek-account
+          model: deepseek-chat
+          url: ''
+          apiKeyEnv: ''
+          timeoutMs: 15000

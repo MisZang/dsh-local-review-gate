@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Local Review Gate",
+    "description": "Three-hop auto review: deterministic rules, then a local small model (Ollama/LM Studio), then an optional online model, then the human. Safe operations pass with zero latency and zero tokens; a failing review service never blocks tool calls.",
+    "detail": ""
+  }
+}
