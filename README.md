@@ -114,12 +114,33 @@ dsh plugin add github:MisZang/dsh-local-review-gate
 | `providers` / `models` | 列出 DSH 已配置的供应商 / 某供应商的模型 |
 | `use-online <provider> <model>` | 切换线上审查路由 |
 
+### 无需 Ollama：便携 llama-server + 随 DSH 自启停
+
+本地跳只要求一个 OpenAI 兼容的 `/v1/chat/completions` 端点——**不装 Ollama 也行**。用 llama.cpp 的 `llama-server` 单目录部署（约 2.4GB，建议放在 profile 的 `tools\` 下）：
+
+1. 下载 [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases) 的 `llama-bXXXX-bin-win-cuda-12.4-x64.zip` 与配套 `cudart-llama-bin-win-cuda-12.4-x64.zip`，解压到同一 `bin\` 目录（国内可经 gh-proxy 类镜像加速）
+2. 下载模型 GGUF（推荐 `qwen2.5-3b-instruct-q4_k_m.gguf`，HuggingFace 或国内 ModelScope 镜像）放入 `models\`
+3. 启动：`bin\llama-server.exe -m models\qwen2.5-3b-instruct-q4_k_m.gguf --alias qwen2.5-3b --host 127.0.0.1 --port 8756 -ngl 99 -c 2048`（RTX 3070 上全链路判定约 300–500ms）
+4. 审查门配置 `local.url: http://127.0.0.1:8756`、`local.model: qwen2.5-3b`
+
+**随 DSH 自启停**（看门狗）：一个计划任务每分钟跑一次单发状态检查（wscript 包 PowerShell，无窗口闪现）——
+
+| 状态 | 动作 |
+|---|---|
+| DSH 在跑，llama 没跑 | 拉起 llama，记录 PID |
+| DSH 在跑，llama 在跑 | 什么都不做 |
+| DSH 消失 ≤ 90 秒 | 宽限计时（躲开 DSH 重启/更新间隙） |
+| DSH 消失 > 90 秒 | 只停掉自己记录 PID 的 llama，清簿记 |
+
+按 PID 簿记管理：你手动启动的 llama 实例看门狗永远不会碰；DSH 崩溃/被杀同样覆盖。注册（用户级，无需管理员）：`Register-ScheduledTask -TaskName 'gate-llm-watchdog' -Action (New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"...\run-hidden.vbs"') -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 2))`；撤销用 `Unregister-ScheduledTask -TaskName 'gate-llm-watchdog' -Confirm:$false`。
+
 ### 隐私
 
 审查请求只包含**工具名和参数 JSON**，不包含对话内容、文件内容或凭据。mode=host 时走 DSH 自己的模型路由（复用你已登录/已配置的供应商）。
 
 ### 版本记录
 
+- **1.4.0** — 本地拒绝先送线上复议：仅线上 `low + allow` 翻案放行，其余转问用户（`online.appeal: false` 可关闭）；新增便携 llama-server 部署与随 DSH 自启停看门狗文档
 - **1.3.1** — 默认规则新增上下文读取类工具（`skill` / `read_image` / `enhance_prompt` / `find_inspiration` / `job_kill`）
 - **1.3.0** — 默认规则新增会话内委派与元数据读取工具（`subagent` / `send_message` / MCP 资源列表读取），零主机副作用
 - **1.2.0** — 修复默认 denyPatterns 的 YAML 转义失效问题；`ask_user_question` / `wait_agent` 加入默认放行规则；补充元数据与文档
@@ -187,12 +208,24 @@ The reviewer model must answer with exactly one JSON object:
 
 See the YAML reference in the 中文 section above — field names are identical. **YAML escaping warning**: in unquoted/single-quoted scalars write single backslashes (`rm\s+`); inside double quotes YAML eats one level, so `\\s`. A pattern written with doubled backslashes in a single-quoted scalar compiles to a regex matching a literal backslash-s — the rule never fires (this shipped broken in v1.1.0 defaults). Tool-name rules accept globs — `mcp__github__get_*` matches every read-only GitHub query while every write tool stays gated.
 
+### No-Ollama option: portable llama-server + DSH-lifecycle watchdog
+
+The local hop only needs an OpenAI-compatible `/v1/chat/completions` endpoint — **Ollama itself is optional**. Deploy llama.cpp's `llama-server` as a single folder (~2.4GB, e.g. under your profile's `tools\`):
+
+1. Unpack `llama-bXXXX-bin-win-cuda-12.4-x64.zip` + the matching `cudart-*.zip` from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) into one `bin\` folder
+2. Put a model GGUF into `models\` (recommended: `qwen2.5-3b-instruct-q4_k_m.gguf` from HuggingFace or the ModelScope mirror)
+3. Start: `bin\llama-server.exe -m models\qwen2.5-3b-instruct-q4_k_m.gguf --alias qwen2.5-3b --host 127.0.0.1 --port 8756 -ngl 99 -c 2048` (~300–500ms per verdict on an RTX 3070)
+4. Point the gate at it: `local.url: http://127.0.0.1:8756`, `local.model: qwen2.5-3b`
+
+**Start/stop with DSH** (watchdog): a scheduled task runs a stateless check every minute (wscript-wrapped PowerShell, no console flash) — DSH running + llama missing → start it (recording its PID); DSH gone for > 90s → stop only the managed instance (never one you started by hand; covers crashes too). Register with `Register-ScheduledTask` on a 1-minute repetition; undo with `Unregister-ScheduledTask -TaskName 'gate-llm-watchdog'`.
+
 ### Privacy
 
 Review requests contain only the **tool name and its argument JSON** — never conversation content, file contents, or credentials.
 
 ### Changelog
 
+- **1.4.0** — local denials are now appealed to the online reviewer first: only a clean low-risk allow overturns, otherwise the human decides (`online.appeal: false` to opt out); docs for portable llama-server deployment and the DSH-lifecycle watchdog
 - **1.3.1** — default rules now also allow context-read tools (`skill` / `read_image` / `enhance_prompt` / `find_inspiration` / `job_kill`)
 - **1.3.0** — default rules now also allow in-session delegation and metadata-read tools (`subagent` / `send_message` / MCP resource listing), zero host side effects
 - **1.2.0** — fix default denyPatterns YAML-escaping failure; allow `ask_user_question` / `wait_agent` by default; metadata + docs

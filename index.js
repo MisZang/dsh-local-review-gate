@@ -269,6 +269,10 @@ export function apply(ctx, config) {
 			if (defaultAction === 'deny') return { kind: 'deny', reason: `Local review denied tool "${exec.name}" (defaultAction)`, info: { name: DENY_NAME, code: DENY_CODE } };
 
 			const userText = `PENDING CALL\ntool: ${exec.name}\narguments: ${argsText}`;
+			const localDenyAsk = (decision, enNote = '', zhNote = '') => localizedAsk(
+				`Local review (local model) flagged tool "${exec.name}" as ${decision.risk} risk: ${decision.reason ?? 'no reason given'}.${enNote} Approve to run it anyway.`,
+				`本地小模型判定工具「${exec.name}」为${RISK_ZH[decision.risk] ?? decision.risk}风险：${decision.reason ?? '未给出理由'}。${zhNote}点「允许」将照常执行。`
+			);
 			if (localActive) {
 				try {
 					const text = await askOpenAI(`${localBase}/v1/chat/completions`, '', local.model, userText, Number(local.timeoutMs) || 8000, exec.signal);
@@ -277,11 +281,29 @@ export function apply(ctx, config) {
 						console.log(`[local-review-gate] ${exec.name} → allow (local model, ${decision.risk})`);
 						return decision.risk === 'low' ? { kind: 'allow' } : await next();
 					}
-					console.warn(`[local-review-gate] ${exec.name} → model deny (local model, ${decision.risk}) — escalating to the human`);
-					return localizedAsk(
-						`Local review (local model) flagged tool "${exec.name}" as ${decision.risk} risk: ${decision.reason ?? 'no reason given'}. Approve to run it anyway.`,
-						`本地小模型判定工具「${exec.name}」为${RISK_ZH[decision.risk] ?? decision.risk}风险：${decision.reason ?? '未给出理由'}。点「允许」将照常执行。`
-					);
+					if (!onlineActive || online.appeal === false) {
+						console.warn(`[local-review-gate] ${exec.name} → model deny (local model, ${decision.risk}) — escalating to the human`);
+						return localDenyAsk(decision);
+					}
+					// local deny → online appeal. Only a clean low-risk allow from the
+					// senior reviewer overturns; anything else goes to the human.
+					console.warn(`[local-review-gate] ${exec.name} → model deny (local model, ${decision.risk}) — appealing to the online reviewer`);
+					try {
+						const appealText = await askOnline(userText, exec.signal);
+						const appeal = parseDecision(extractJson(appealText));
+						if (appeal.decision === 'allow' && appeal.risk === 'low') {
+							console.log(`[local-review-gate] ${exec.name} → allow (appeal overturned local deny: online low)`);
+							return { kind: 'allow' };
+						}
+						console.warn(`[local-review-gate] ${exec.name} → deny upheld (local ${decision.risk} vs online ${appeal.risk}:${appeal.decision}) — escalating to the human`);
+						return localizedAsk(
+							`Local review flagged tool "${exec.name}" as ${decision.risk} risk: ${decision.reason ?? 'no reason given'}. Online appeal: ${appeal.decision} (${appeal.risk})${appeal.reason ? ' — ' + appeal.reason : ''}. Approve to run it anyway.`,
+							`本地小模型判定工具「${exec.name}」为${RISK_ZH[decision.risk] ?? decision.risk}风险：${decision.reason ?? '未给出理由'}。线上复议结论：${appeal.decision === 'allow' ? '允许' : '拒绝'}（${RISK_ZH[appeal.risk] ?? appeal.risk}）${appeal.reason ? '：' + appeal.reason : ''}。点「允许」将照常执行。`
+						);
+					} catch (error) {
+						console.warn(`[local-review-gate] ${exec.name} appeal failed: ${error instanceof Error ? error.message : String(error)} — escalating to the human`);
+						return localDenyAsk(decision, ' Online appeal failed.', '线上复议不可用。');
+					}
 				} catch (error) {
 					console.warn(`[local-review-gate] ${exec.name} hop local failed: ${error instanceof Error ? error.message : String(error)}`);
 				}

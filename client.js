@@ -64,7 +64,7 @@ window.__ModuleLoader__.load({
           h('div', { style: ROW },
             h('div', null,
               h('div', { style: LABEL }, '线上大模型审查'),
-              h('div', { style: HINT }, '规则拿不准时用 DSH 已配置的模型判断；模型拒绝会转问你，不会硬拒。')
+              h('div', { style: HINT }, '规则拿不准时用 DSH 已配置的模型判断；本地小模型拒绝时先由它复议（只有明确低风险才翻案），拒绝会转问你，不会硬拒。')
             ),
             h(Toggle, { on: online.enabled === true, onChange: (v) => post({ action: 'set-mode', hop: 'online', enabled: v }, 'online-toggle') })
           ),
