@@ -117,6 +117,7 @@ dsh plugin add github:MisZang/dsh-local-review-gate
 
 ### 版本记录
 
+- **1.3.0** — 默认规则新增会话内委派与元数据读取工具（`subagent` / `send_message` / MCP 资源列表读取），零主机副作用
 - **1.2.0** — 修复默认 denyPatterns 的 YAML 转义失效问题；`ask_user_question` / `wait_agent` 加入默认放行规则；补充元数据与文档
 - **1.1.0** — 设置卡片、`local_review_setup` 运维工具、host 模式线上审查
 - **1.0.0** — 首版：规则 + Ollama + OpenAI/Anthropic 三层瀑布
@@ -188,6 +189,7 @@ Review requests contain only the **tool name and its argument JSON** — never c
 
 ### Changelog
 
+- **1.3.0** — default rules now also allow in-session delegation and metadata-read tools (`subagent` / `send_message` / MCP resource listing), zero host side effects
 - **1.2.0** — fix default denyPatterns YAML-escaping failure; allow `ask_user_question` / `wait_agent` by default; metadata + docs
 - **1.1.0** — settings card, `local_review_setup` ops tool, host-mode online review
 - **1.0.0** — initial release: rules + Ollama + OpenAI/Anthropic waterfall

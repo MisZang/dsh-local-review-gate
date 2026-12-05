@@ -1,6 +1,6 @@
 {
   "name": "@miszang/dsh-local-review-gate",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Three-hop local auto-review gate for DeepSeek Harness: deterministic rules, then a local Ollama model, then an online reviewer model, then the human. Fail closed.",
   "license": "Apache-2.0",
   "author": "MisZang",
