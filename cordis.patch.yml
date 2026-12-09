@@ -1,0 +1,185 @@
+- insert:
+    - id: local-review-gate
+      name: '@local/local-review-gate'
+      config:
+        defaultAction: unsure
+        rules:
+          # NOTE: write/edit are NOT here — fileToolGuard in index.js decides by
+          # PATH: inside the session workspace → allow (except credentialRoots),
+          # outside (Startup folder, hosts, %APPDATA%, ..-escapes) → mandatory
+          # review. computer_do is NOT here either (desktop control stays gated).
+          - { tools: ['read', 'glob', 'grep', 'todo_write', 'get_goal', 'update_goal', 'working_directory', 'load_workspace_dependencies', 'present', 'local_review_setup'], action: allow, note: workspace-local work }
+          - { tools: ['web_search', 'web_fetch', 'view_canvas', 'canvas_state'], action: allow, note: public reads }
+          - { tools: ['bcdp_help', 'bcdp_page_info', 'bcdp_snapshot', 'bcdp_screenshot', 'bcdp_tab'], action: allow, note: browser reads }
+          - { tools: ['screen_observe', 'job_list', 'job_output', 'list_agents', 'schedule_list', 'schedule_view'], action: allow, note: observational }
+          - { tools: ['ask_user_question', 'wait_agent', 'subagent', 'subagent_fork', 'subagent_claude_code', 'subagent_codex', 'interrupt_agent', 'list_subagent_models', 'send_message', 'agent_teams_*', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'], action: allow, note: in-session delegation, agent teams orchestration and metadata reads }
+          - { tools: ['skill', 'read_image', 'enhance_prompt', 'find_inspiration', 'job_kill', 'compress', 'decompress', 'search_context', 'acp_status'], action: allow, note: session context management and reference reads }
+        commandAllow:
+          - pwsh
+          - bash
+        commandPatterns:
+          # ---- reads / info ----
+          - 'dir *'
+          - 'ls *'
+          - 'Get-ChildItem *'
+          - 'tree *'
+          - 'type *'
+          - 'cat *'
+          - 'Get-Content *'
+          - 'more *'
+          - 'pwd'
+          - 'Get-Location'
+          - 'ver'
+          - 'systeminfo'
+          - 'ipconfig'
+          - 'tasklist'
+          - 'where *'
+          - 'where.exe *'
+          - 'Get-Command *'
+          - 'echo *'
+          - 'Write-Output *'
+          - 'cls'
+          - 'Clear-Host'
+          - 'Get-Help *'
+          - 'findstr *'
+          - 'Get-FileHash *'
+          - 'Get-Date'
+          - 'Get-Process'
+          - 'whoami'
+          - 'hostname'
+          - 'Get-Item *'
+          - 'Test-Path *'
+          - 'Select-String *'
+          - 'sls *'
+          - 'rg *'
+          - 'grep *'
+          - 'reg query *'
+          - 'Out-Null'
+          # ---- toolchains ----
+          # v1.4.0: python/py/node/npx/pip removed — every one of them
+          # executes arbitrary code (`node -e`, `python -c`, `npx pkg`);
+          # they now go through the model hops. npm/pnpm/yarn/bun stay:
+          # routine package-manager work, with scripts reviewed by the hops.
+          # v1.4.0: `git *` rode along `git push --force`-style mutations and
+          # arbitrary-config writes; only genuinely safe subcommands stay.
+          - 'git status*'
+          - 'git log*'
+          - 'git diff*'
+          - 'git show*'
+          - 'git branch*'
+          - 'git blame*'
+          - 'git remote*'
+          - 'git rev-parse*'
+          - 'git describe*'
+          - 'git fetch*'
+          - 'git stash list*'
+          - 'git add *'
+          - 'git commit *'
+          - 'git config *'
+          - 'npm *'
+          - 'pnpm *'
+          - 'yarn *'
+          - 'bun *'
+          - 'dotnet *'
+          - 'go *'
+          - 'java *'
+          - 'javac *'
+          - 'mvn *'
+          - 'gradle *'
+          - 'code *'
+          # ---- file mutations ----
+          # v1.3.0: copy/move/ren families are REMOVED on purpose. Moving or
+          # overwriting is as irreversible as deleting, and the first-word
+          # allowlist never looked at the target path — `Move-Item
+          # C:\Windows\... D:\` used to be a silent allow. These now go through
+          # the model hops (protected-path layer still hard-denies system roots
+          # deterministically before any model is asked).
+          - 'mkdir *'
+          - 'md *'
+          - 'cd *'
+          - 'chdir *'
+          - 'Set-Location *'
+        denyPatterns:
+          # NOTE: single backslashes — YAML single quotes keep them literal, so
+          # these compile to real \s / \n regex classes. The v1.1.0 double-
+          # backslash versions compiled to literal-backslash regexes that could
+          # never match a real command (verified against the exported compiler).
+          - '^\s*rm\s+(-[a-zA-Z]*r[a-zA-Z]*f|/s /q)'
+          - '^\s*Remove-Item\s+[^\n]*-Recurse[^\n]*-Force'
+          - '^\s*format\s+[a-zA-Z]:'
+          - '^\s*reg\s+delete'
+          - '^\s*git\s+push\s+[^\n]*--force'
+          # v1.3.0: persistence & volume-manager vectors. These bypass the
+          # path layer (registry, services, shadow copies) or defeat it
+          # outright (subst remaps a drive; junctions/symlinks make a
+          # workspace-looking path land on a system root).
+          - '^\s*subst\b'
+          - '^\s*mklink\b'
+          - '^\s*new-item\s[^\n]*-itemtype\s+(junction|symboliclink)'
+          - '^\s*schtasks\s+(/create|/change|/delete|/run)'
+          - '^\s*sc(\.exe)?\s+(create|delete|config)\b'
+          - '^\s*reg\s+add\b[^\n]*\bRun\b'
+          - '^\s*vssadmin\s+delete\s+shadows\b'
+        # Deterministic protected-path layer (v1.3.0). Roots are decided by
+        # PATH EVIDENCE, not by any model: reads pass untouched, any mutable
+        # verb (and every redirect target) under a root is a FINAL deny with
+        # no model review and no override; credentialRoots escalate on any
+        # verb; an unresolvable variable on a mutable op fails closed. Deny
+        # here is terminal — to touch these paths, do it yourself outside the
+        # agent, or temporarily set enabled: false.
+        protectedPaths:
+          enabled: true
+          roots:
+            - '%SystemRoot%'
+            - '%ProgramFiles%'
+            - '%ProgramFiles(x86)%'
+            - '%ProgramData%'
+            - 'C:\Boot'
+            - 'C:\EFI'
+            - 'C:\bootmgr'
+            - '%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup'
+          # Node lives in Program Files; without this exclude every `node`
+          # bootstrap would trip the root. Add real-app subdirs here as needed.
+          excludes:
+            - '%ProgramFiles%\nodejs'
+          # Credential stores: ANY verb touching these escalates to the model
+          # hops (reads included) — copying a key out is exfiltration.
+          credentialRoots:
+            - '%USERPROFILE%\.ssh'
+            - '%USERPROFILE%\.aws'
+            - '%USERPROFILE%\.gnupg'
+            - 'C:\Windows\System32\config'
+          # %LOCALAPPDATA%\Programs (user-scope app installs: Python, VS Code,
+          # portable tools) is deliberately NOT protected by default — adding
+          # it also blocks pip/npm user installs. Uncomment to protect:
+          # - '%LOCALAPPDATA%\Programs'
+        local:
+          enabled: true
+          url: http://127.0.0.1:8756
+          model: qwen2.5-3b
+          timeoutMs: 8000
+          # How much the small model's verdict can do on its own:
+          #   low          only low+allow executes directly; everything else goes to the online hop / human
+          #   allow-medium medium+allow also executes directly (skips the online hop); deny still escalates
+          #   full         a local deny is FINAL (hard block) — no online second opinion; aggressive
+          trust: allow-medium
+          # Small local models have tiny context windows (Ollama often 2048
+          # tokens, shared by prompt AND output). Arguments longer than this
+          # many characters are truncated in the local view, and a truncated
+          # view's verdict is ADVISORY ONLY — it always escalates to the online
+          # hop / human, because a dangerous tail could hide beyond the cut.
+          maxCallChars: 2000
+        online:
+          enabled: true
+          # followSession: review with the SESSION'S CURRENT MODEL (like the
+          # built-in auto-review). provider/model below are the fallback route
+          # used when no request header is available; picking a model in the
+          # settings card or via local_review_setup use-online pins the route
+          # (writes followSession: false).
+          followSession: true
+          mode: host
+          provider: deepseek-account
+          model: deepseek-chat
+          url: ''
+          apiKeyEnv: ''
+          timeoutMs: 30000

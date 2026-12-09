@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Local review gate",
+    "description": "Three-hop auto review on tools/pre-execute: deterministic rules → local small model (Ollama/LM Studio) → optional online model → ask human. Zero-token fast path, never fails on reviewer outages.",
+    "detail": ""
+  }
+}
