@@ -12,6 +12,7 @@ import {
 	localReviewPrompt,
 	localVerdictAction,
 	normalizePathToken,
+	normalizeVerdictKey,
 	parseDecision,
 	protectedPathForFile,
 	protectedPathHit,
@@ -1121,5 +1122,270 @@ test('subagent and agent_teams_* tools are fast-allowed in auto mode even under 
 		assert.deepEqual(res, { kind: 'allow' }, `${toolName} should be allowed`);
 		assert.equal(nextCalled, 1, `${toolName} should pass through to downstream hooks`);
 	}
+	await harness.disposeAll();
+});
+
+// ---------------------------------------------------------------------------
+// 15. v1.5.0 session verdict memory (本会话始终允许 / 本会话始终拒绝)
+// ---------------------------------------------------------------------------
+const VERDICT_ANSWERS = {
+	allowOnce: ['允许一次'],
+	allowSession: ['本会话始终允许'],
+	denyOnce: ['拒绝一次'],
+	denySession: ['本会话始终拒绝'],
+};
+
+/** Stub ctx.userQuestions that always answers with the given selected labels. */
+function mockUserQuestions(selected, askLog) {
+	return {
+		async ask(req) {
+			if (askLog) askLog.push(req);
+			return { answers: [{ selected }] };
+		},
+	};
+}
+
+const ONLINE_UNSURE_CFG = (streamStub) => ({
+	debugLog: false,
+	defaultAction: 'unsure',
+	local: { enabled: false },
+	online: { enabled: true, followSession: true, mode: 'host', provider: 'glm', model: 'GLM-5.3-Flash', timeoutMs: 5000 },
+	...(streamStub ? { } : { }),
+});
+
+test('normalizeVerdictKey collapses whitespace, keeps case, and caps the call text', () => {
+	assert.equal(normalizeVerdictKey('pwsh', 'git \n  status'), normalizeVerdictKey('pwsh', 'git status'));
+	assert.equal(normalizeVerdictKey('pwsh', '  git status  '), 'pwsh::git status');
+	// Case-sensitive on purpose: case-preserving filesystems treat these as different calls.
+	assert.notEqual(normalizeVerdictKey('pwsh', 'Remove-Item C:\\A'), normalizeVerdictKey('pwsh', 'remove-item c:\\a'));
+	assert.equal(normalizeVerdictKey('pwsh', null), 'pwsh::');
+	assert.equal(normalizeVerdictKey('pwsh', 'a'.repeat(5000)).length, 'pwsh::'.length + 4000);
+});
+
+test('session memory: 本会话始终允许 auto-approves the identical call without re-asking or re-hopping', async () => {
+	let streamCalls = 0;
+	const askLog = [];
+	const harness = createMockCtx({
+		llm: {
+			listProviders: () => [{ id: 'glm' }],
+			listModels: async () => [{ id: 'GLM-5.3-Flash', name: 'GLM-5.3-Flash' }],
+			async *stream() {
+				streamCalls += 1;
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			},
+		},
+	});
+	apply(harness.ctx, {
+		debugLog: false,
+		defaultAction: 'unsure',
+		local: { enabled: false },
+		online: { enabled: true, followSession: true, mode: 'host', provider: 'glm', model: 'GLM-5.3-Flash', timeoutMs: 5000 },
+	});
+	harness.ctx.userQuestions = mockUserQuestions(VERDICT_ANSWERS.allowSession, askLog);
+
+	const res1 = await harness.preExecute(makeExec('custom_tool', { foo: 1 }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res1, { kind: 'allow' });
+	assert.equal(askLog.length, 1, 'first call shows the verdict card');
+	assert.equal(streamCalls, 1, 'first call hops the online reviewer');
+
+	const res2 = await harness.preExecute(makeExec('custom_tool', { foo: 1 }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res2, { kind: 'allow' });
+	assert.equal(askLog.length, 1, 'identical call is answered from memory — no new card');
+	assert.equal(streamCalls, 1, 'identical call never reaches the reviewer again');
+	await harness.disposeAll();
+});
+
+test('session memory: 本会话始终拒绝 blocks the identical call without re-asking or re-hopping', async () => {
+	let streamCalls = 0;
+	const askLog = [];
+	const harness = createMockCtx({
+		llm: {
+			listProviders: () => [{ id: 'glm' }],
+			listModels: async () => [{ id: 'GLM-5.3-Flash', name: 'GLM-5.3-Flash' }],
+			async *stream() {
+				streamCalls += 1;
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			},
+		},
+	});
+	apply(harness.ctx, {
+		debugLog: false,
+		defaultAction: 'unsure',
+		local: { enabled: false },
+		online: { enabled: true, followSession: true, mode: 'host', provider: 'glm', model: 'GLM-5.3-Flash', timeoutMs: 5000 },
+	});
+	harness.ctx.userQuestions = mockUserQuestions(VERDICT_ANSWERS.denySession, askLog);
+
+	const res1 = await harness.preExecute(makeExec('custom_tool', { cmd: 'deploy' }), async () => ({ kind: 'allow' }));
+	assert.equal(res1.kind, 'deny', 'denySession denies the first call too');
+	assert.equal(res1.reason, 'Local review denied tool "custom_tool": blocked for this session (always deny chosen)');
+	assert.equal(askLog.length, 1, 'first call shows the verdict card');
+
+	const res2 = await harness.preExecute(makeExec('custom_tool', { cmd: 'deploy' }), async () => ({ kind: 'allow' }));
+	assert.equal(res2.kind, 'deny');
+	assert.equal(res2.info.code, 'LOCAL_REVIEW_DENIED');
+	assert.equal(res2.reason, 'Local review denied tool "custom_tool": blocked for this session by an earlier always-deny decision');
+	assert.equal(askLog.length, 1, 'identical call is answered from memory — no new card');
+	assert.equal(streamCalls, 1, 'identical call never reaches the reviewer again');
+	await harness.disposeAll();
+});
+
+test('session memory: a different call is not covered and escalates again', async () => {
+	const askLog = [];
+	const harness = createMockCtx();
+	apply(harness.ctx, { debugLog: false, defaultAction: 'unsure', local: { enabled: false }, online: { enabled: false } });
+	harness.ctx.userQuestions = mockUserQuestions(VERDICT_ANSWERS.allowSession, askLog);
+
+	const res1 = await harness.preExecute(makeExec('custom_tool', { foo: 1 }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res1, { kind: 'allow' });
+	const res2 = await harness.preExecute(makeExec('custom_tool', { foo: 2 }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res2, { kind: 'allow' });
+	assert.equal(askLog.length, 2, 'a different call shows a fresh card');
+	await harness.disposeAll();
+});
+
+test('session memory: 允许一次 never remembers — the identical call asks again', async () => {
+	const askLog = [];
+	const harness = createMockCtx();
+	apply(harness.ctx, { debugLog: false, defaultAction: 'unsure', local: { enabled: false }, online: { enabled: false } });
+	harness.ctx.userQuestions = mockUserQuestions(VERDICT_ANSWERS.allowOnce, askLog);
+
+	await harness.preExecute(makeExec('custom_tool', { foo: 1 }), async () => ({ kind: 'allow' }));
+	const res2 = await harness.preExecute(makeExec('custom_tool', { foo: 1 }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res2, { kind: 'allow' });
+	assert.equal(askLog.length, 2, 'allow-once does not populate memory');
+	await harness.disposeAll();
+});
+
+test('session memory: shell calls match on whitespace-normalized text but stay case-sensitive', async () => {
+	const askLog = [];
+	const harness = createMockCtx();
+	apply(harness.ctx, {
+		debugLog: false,
+		defaultAction: 'unsure',
+		commandAllow: ['pwsh', 'bash'],
+		protectedPaths: APPLY_PROTECTED_CFG,
+		local: { enabled: false },
+		online: { enabled: false },
+	});
+	harness.ctx.userQuestions = mockUserQuestions(VERDICT_ANSWERS.allowSession, askLog);
+
+	const res1 = await harness.preExecute(makeExec('pwsh', { command: 'git status' }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res1, { kind: 'allow' });
+	const res2 = await harness.preExecute(makeExec('pwsh', { command: 'git   status' }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res2, { kind: 'allow' });
+	assert.equal(askLog.length, 1, 'git   status collapses to the remembered git status');
+
+	const res3 = await harness.preExecute(makeExec('pwsh', { command: 'Remove-Item C:\\A' }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res3, { kind: 'allow' });
+	const res4 = await harness.preExecute(makeExec('pwsh', { command: 'remove-item c:\\a' }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res4, { kind: 'allow' });
+	assert.equal(askLog.length, 3, 'case differences are a different key (case-preserving fs)');
+	await harness.disposeAll();
+});
+
+test('session memory: credential-root targets always escalate even with a remembered allow', async () => {
+	const askLog = [];
+	const harness = createMockCtx();
+	apply(harness.ctx, {
+		debugLog: false,
+		defaultAction: 'unsure',
+		commandAllow: ['pwsh', 'bash'],
+		protectedPaths: APPLY_PROTECTED_CFG,
+		local: { enabled: false },
+		online: { enabled: false },
+	});
+	harness.ctx.userQuestions = mockUserQuestions(VERDICT_ANSWERS.allowSession, askLog);
+
+	const res1 = await harness.preExecute(makeExec('pwsh', { command: 'cat ..\\..\\..\\.ssh\\id_rsa' }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res1, { kind: 'allow' });
+	const res2 = await harness.preExecute(makeExec('pwsh', { command: 'cat ..\\..\\..\\.ssh\\id_rsa' }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res2, { kind: 'allow' });
+	assert.equal(askLog.length, 2, 'credential-path calls bypass session memory and re-ask');
+	await harness.disposeAll();
+});
+
+test('session memory: unclosed-quote commands always escalate even with a remembered allow', async () => {
+	const askLog = [];
+	const harness = createMockCtx();
+	apply(harness.ctx, {
+		debugLog: false,
+		defaultAction: 'unsure',
+		commandAllow: ['pwsh', 'bash'],
+		local: { enabled: false },
+		online: { enabled: false },
+	});
+	harness.ctx.userQuestions = mockUserQuestions(VERDICT_ANSWERS.allowSession, askLog);
+
+	const res1 = await harness.preExecute(makeExec('pwsh', { command: "echo don't" }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res1, { kind: 'allow' });
+	const res2 = await harness.preExecute(makeExec('pwsh', { command: "echo don't" }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res2, { kind: 'allow' });
+	assert.equal(askLog.length, 2, 'unresolvable statement boundaries bypass session memory');
+	await harness.disposeAll();
+});
+
+test('session memory: verdicts are scoped per session id', async () => {
+	const askLog = [];
+	const harness = createMockCtx();
+	apply(harness.ctx, { debugLog: false, defaultAction: 'unsure', local: { enabled: false }, online: { enabled: false } });
+	harness.ctx.userQuestions = mockUserQuestions(VERDICT_ANSWERS.allowSession, askLog);
+
+	const res1 = await harness.preExecute(makeExec('custom_tool', { foo: 1 }), async () => ({ kind: 'allow' }));
+	assert.deepEqual(res1, { kind: 'allow' });
+	const exec2 = makeExec('custom_tool', { foo: 1 });
+	exec2.agent.session.id = 'sess-2';
+	const res2 = await harness.preExecute(exec2, async () => ({ kind: 'allow' }));
+	assert.deepEqual(res2, { kind: 'allow' });
+	assert.equal(askLog.length, 2, 'another session has no access to sess-1 memory');
+	await harness.disposeAll();
+});
+
+test('session memory: exceeding the per-session cap wipes the session and re-asks (fail closed)', async () => {
+	const askLog = [];
+	const harness = createMockCtx();
+	apply(harness.ctx, { debugLog: false, defaultAction: 'unsure', local: { enabled: false }, online: { enabled: false } });
+	harness.ctx.userQuestions = mockUserQuestions(VERDICT_ANSWERS.allowSession, askLog);
+	const next = async () => ({ kind: 'allow' });
+
+	for (let i = 0; i < 200; i += 1) {
+		const res = await harness.preExecute(makeExec('custom_tool', { n: i }), next);
+		assert.equal(res.kind, 'allow');
+	}
+	assert.equal(askLog.length, 200);
+
+	// The 201st distinct remember trips the cap and wipes sess-1's map.
+	const res201 = await harness.preExecute(makeExec('custom_tool', { n: 'overflow' }), next);
+	assert.equal(res201.kind, 'allow');
+	// The very first command is no longer remembered → a fresh card appears.
+	const res0 = await harness.preExecute(makeExec('custom_tool', { n: 0 }), next);
+	assert.equal(res0.kind, 'allow');
+	assert.equal(askLog.length, 202, 'capped memory fails closed to re-asking');
+	await harness.disposeAll();
+});
+
+test('session memory: remembered allow still passes through to the downstream tool execution', async () => {
+	const askLog = [];
+	const harness = createMockCtx({
+		permissionPresets: {
+			registerAuto() { return () => {}; },
+			current() { return 'auto'; },
+		},
+	});
+	apply(harness.ctx, { debugLog: false, defaultAction: 'unsure', local: { enabled: false }, online: { enabled: false } });
+	harness.ctx.userQuestions = mockUserQuestions(VERDICT_ANSWERS.allowSession, askLog);
+	let nextCalled = 0;
+	const next = async () => {
+		nextCalled += 1;
+		return { kind: 'allow' };
+	};
+
+	const res1 = await harness.preExecute(makeExec('custom_tool', { foo: 1 }), next);
+	assert.deepEqual(res1, { kind: 'allow' });
+	assert.equal(nextCalled, 1);
+	const res2 = await harness.preExecute(makeExec('custom_tool', { foo: 1 }), next);
+	assert.deepEqual(res2, { kind: 'allow' });
+	assert.equal(nextCalled, 2, 'memory allow executes the downstream tool exactly like a fresh allow');
+	assert.equal(askLog.length, 1);
 	await harness.disposeAll();
 });

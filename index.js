@@ -85,6 +85,56 @@ function localizedAsk(reason, zhText) {
 
 const RISK_ZH = { low: '低', medium: '中', high: '高' };
 
+// ---------------------------------------------------------------------------
+// v1.5.0 session verdict memory: when the human answers an escalation card
+// with "always allow / always deny for this session", the exact same call
+// stops reaching the review chain — including the model hops. In-memory per
+// gate fiber (a settings edit or plugin reload starts every session clean),
+// bounded per session, and keyed by TOOL NAME + whitespace-normalized call
+// text so "git status" and "git  status" are the same key while different
+// commands stay distinct.
+// ---------------------------------------------------------------------------
+
+/** Card option labels — compared verbatim against the answer's `selected`. */
+const VERDICT_LABELS = {
+	allowOnce: '允许一次',
+	allowSession: '本会话始终允许',
+	denyOnce: '拒绝一次',
+	denySession: '本会话始终拒绝'
+};
+
+/** Per-session cap on remembered verdicts; exceeding it wipes that session's memory (bounded memory, fail closed to re-asking). */
+const SESSION_VERDICT_LIMIT = 200;
+
+/**
+ * Pure cache-key builder: tool name + whitespace-collapsed call text.
+ * Case-sensitive on purpose: `Remove-Item C:\A` and `remove-item c:\a` are
+ * not provably the same call on a case-preserving filesystem.
+ * @param {string} toolName
+ * @param {string} callText command text for shell tools, JSON args otherwise
+ */
+export function normalizeVerdictKey(toolName, callText) {
+	return `${toolName}::${String(callText ?? '').replace(/\s+/g, ' ').trim().slice(0, 4000)}`;
+}
+
+/** @returns {'allow'|'deny'|null} remembered verdict for this session+key. */
+function lookupSessionVerdict(store, sessionId, key) {
+	if (!store || typeof sessionId !== 'string' || sessionId.length === 0) return null;
+	return store.get(sessionId)?.get(key) ?? null;
+}
+
+/** Remember a session-scoped verdict; wipes the session's map once over the cap. */
+function rememberSessionVerdict(store, sessionId, key, verdict) {
+	if (!store || typeof sessionId !== 'string' || sessionId.length === 0 || (verdict !== 'allow' && verdict !== 'deny')) return;
+	let sessionStore = store.get(sessionId);
+	if (!sessionStore) {
+		sessionStore = new Map();
+		store.set(sessionId, sessionStore);
+	}
+	if (sessionStore.size >= SESSION_VERDICT_LIMIT) sessionStore.clear();
+	sessionStore.set(key, verdict);
+}
+
 /** Compile a Claude-Code-style command pattern: `cmd *` / `cmd*` / `cmd` / `*` — matched per shell statement. */
 export function compileCommandPatterns(patterns) {
 	const out = [];
@@ -1106,7 +1156,7 @@ async function askHostLLM(ctx, provider, model, userText, timeoutMs, signal, ses
 	return readStreamText(ctx.llm.stream({ ...baseConfig, ...commonBody }));
 }
 
-export const inject = ['tools', 'llm', 'configEditor', 'webServer', 'workingDirectory', 'permissionPresets', 'approval'];
+export const inject = ['tools', 'llm', 'configEditor', 'webServer', 'workingDirectory', 'permissionPresets', 'approval', 'userQuestions'];
 
 export function apply(ctx, config) {
 	const cfg = config && typeof config === 'object' ? config : {};
@@ -1208,9 +1258,83 @@ export function apply(ctx, config) {
 		} catch { /* ignore unreadable approval state */ }
 		return false;
 	};
-	const askOrDeny = (exec, reason, zhText) => (
-		isApprovalNever(exec) ? denyResult(exec?.name, reason) : localizedAsk(reason, zhText)
-	);
+
+	// v1.5.0 session verdict memory: per-fiber store, so a settings edit (hot
+	// reload) starts every session clean and nothing persists to disk.
+	const sessionVerdicts = new Map();
+	const sessionVerdictKeyOf = (exec) => {
+		const args = typeof exec?.arguments === 'object' && exec?.arguments !== null ? exec.arguments : {};
+		return normalizeVerdictKey(exec?.name ?? '', typeof args.command === 'string' ? args.command : JSON.stringify(args));
+	};
+	const sessionVerdictFor = (exec) => lookupSessionVerdict(sessionVerdicts, exec?.agent?.session?.id, sessionVerdictKeyOf(exec));
+
+	/**
+	 * Escalation with session memory. The 4-option card rides
+	 * ctx.userQuestions (the ask_user_question backend: blocking request,
+	 * subagents rejected by the service itself). Any failure there — no
+	 * answerer (NO_PROVIDER), delegated caller, disconnect — falls back to
+	 * the native two-button approval card: unchanged v1.4.0 fail-closed path.
+	 * Lookup of remembered verdicts happens in the hook BEFORE the review
+	 * chain; this function only records new answers.
+	 */
+	const askOrDeny = async (exec, next, reason, zhText) => {
+		if (isApprovalNever(exec)) return denyResult(exec?.name, reason);
+		const sessionId = exec?.agent?.session?.id;
+		const verdictKey = sessionVerdictKeyOf(exec);
+		const uq = ctx.userQuestions;
+		if (uq && typeof uq.ask === 'function' && exec?.agent !== undefined) {
+			const askSignal = exec?.signal ? AbortSignal.any([exec.signal, lifecycle.signal]) : lifecycle.signal;
+			if (askSignal.aborted) return { kind: 'cancel' };
+			try {
+				await debugLog(`${exec?.name} session card shown: key=${verdictKey}`);
+				const { answers } = await uq.ask({
+					questions: [{
+						id: 'local-review-gate-verdict',
+						question: zhText,
+						header: '审查网关',
+						options: [
+							{ label: VERDICT_LABELS.allowOnce, description: '只放行这一次，下次相同调用再问 (allow once)' },
+							{ label: VERDICT_LABELS.allowSession, description: '本会话内相同调用不再询问 (always allow for this session)' },
+							{ label: VERDICT_LABELS.denyOnce, description: '只拦截这一次 (deny once)' },
+							{ label: VERDICT_LABELS.denySession, description: '本会话内相同调用一律拦截 (always deny for this session)' }
+						]
+					}],
+					agent: exec.agent,
+					signal: askSignal
+				});
+				const selected = Array.isArray(answers?.[0]?.selected) ? answers[0].selected : [];
+				await debugLog(`${exec?.name} session card answer: ${JSON.stringify(selected)} key=${verdictKey}`);
+				if (selected.includes(VERDICT_LABELS.allowSession)) {
+					rememberSessionVerdict(sessionVerdicts, sessionId, verdictKey, 'allow');
+					console.log(`[local-review-gate] ${exec?.name} → allow (always allow this session)`);
+					return await allowCall(next);
+				}
+				if (selected.includes(VERDICT_LABELS.allowOnce)) {
+					console.log(`[local-review-gate] ${exec?.name} → allow (once)`);
+					return await allowCall(next);
+				}
+				if (selected.includes(VERDICT_LABELS.denySession)) {
+					rememberSessionVerdict(sessionVerdicts, sessionId, verdictKey, 'deny');
+					console.warn(`[local-review-gate] ${exec?.name} → deny (always deny this session)`);
+					return denyResult(exec?.name, 'blocked for this session (always deny chosen)');
+				}
+				if (selected.includes(VERDICT_LABELS.denyOnce)) {
+					console.warn(`[local-review-gate] ${exec?.name} → deny (once)`);
+					return denyResult(exec?.name, 'rejected by the user');
+				}
+				// Skipped / empty / custom-text answer: not permission — fail
+				// closed without remembering anything.
+				console.warn(`[local-review-gate] ${exec?.name} → deny (review card skipped or answered without a choice)`);
+				return denyResult(exec?.name, 'no selection made on the review card');
+			} catch (error) {
+				if (askSignal.aborted) return { kind: 'cancel' };
+				const message = error instanceof Error ? error.message : String(error);
+				console.warn(`[local-review-gate] ${exec?.name} session card failed → native card: ${message}`);
+				await debugLog(`${exec?.name} session card failed: ${message}`);
+			}
+		}
+		return localizedAsk(reason, zhText);
+	};
 	const nextCall = async (next) => {
 		const downstream = await next();
 		return lifecycle.signal.aborted ? { kind: 'cancel' } : downstream;
@@ -1393,6 +1517,7 @@ export function apply(ctx, config) {
 				const cp = credentialPathForFile(protectedCtx, args.file_path, cwd);
 				if (cp !== null) {
 					advisoryReason = `${exec.name} target "${cp.path}" is inside credential root (${cp.root})`;
+					credentialFlag = true;
 					console.warn(`[local-review-gate] ${exec.name} → review (${advisoryReason})`);
 					await debugLog(`${exec.name} credential-path file escalate: ${cp.path}`);
 				} else {
@@ -1416,6 +1541,7 @@ export function apply(ctx, config) {
 					const cp = credentialPathForFile(protectedCtx, patchPath, cwd);
 					if (cp !== null && advisoryReason.length === 0) {
 						advisoryReason = `apply_patch target "${cp.path}" is inside credential root (${cp.root})`;
+						credentialFlag = true;
 						await debugLog(`apply_patch credential-path escalate: ${cp.path}`);
 					}
 				}
@@ -1433,6 +1559,7 @@ export function apply(ctx, config) {
 				const cp = credentialPathForFile(protectedCtx, targetPath, cwd);
 				if (cp !== null) {
 					advisoryReason = `str_replace_editor target "${cp.path}" is inside credential root (${cp.root})`;
+					credentialFlag = true;
 					await debugLog(`str_replace_editor credential-path escalate: ${cp.path}`);
 				} else if (!isView) {
 					const guard = fileToolGuard(exec.name, args, cwd);
@@ -1446,8 +1573,28 @@ export function apply(ctx, config) {
 				const cp = credentialPathForFile(protectedCtx, targetPath, cwd);
 				if (cp !== null) {
 					advisoryReason = `${exec.name} target "${cp.path}" is inside credential root (${cp.root})`;
+					credentialFlag = true;
 					console.warn(`[local-review-gate] ${exec.name} → review (${advisoryReason})`);
 					await debugLog(`${exec.name} credential-path escalate: ${cp.path}`);
+				}
+			}
+			// v1.5.0 session verdict memory: a remembered always-allow/always-deny
+			// from an earlier escalation short-circuits BEFORE the review chain
+			// (no repeated model hops for a call the human already decided).
+			// Deliberately gated on the ambiguity flags: deny patterns, protected
+			// paths, credential escalations (credentialFlag, also set by the file
+			// branches below) and unclosed-quote calls still win over memory.
+			if (!credentialFlag && !unclosedQuote) {
+				const remembered = sessionVerdictFor(exec);
+				if (remembered === 'allow') {
+					console.log(`[local-review-gate] ${exec.name} → allow (session memory)`);
+					await debugLog(`${exec.name} session-memory allow: ${sessionVerdictKeyOf(exec)}`);
+					return await allowCall(next);
+				}
+				if (remembered === 'deny') {
+					console.warn(`[local-review-gate] ${exec.name} → deny (session memory)`);
+					await debugLog(`${exec.name} session-memory deny: ${sessionVerdictKeyOf(exec)}`);
+					return denyResult(exec.name, 'blocked for this session by an earlier always-deny decision');
 				}
 			}
 			// v1.4.0 deterministic gates: tools that can rewrite the gate, the
@@ -1457,6 +1604,7 @@ export function apply(ctx, config) {
 				console.warn(`[local-review-gate] ${exec.name} → ask (config-mutating setup action "${args?.action}" requires the human)`);
 				return askOrDeny(
 					exec,
+					next,
 					`Local review gate config change (local_review_setup "${args?.action}") requires manual approval.`,
 					`审查网关自身的配置变更（local_review_setup "${args?.action}"）需要人工确认。`
 				);
@@ -1465,6 +1613,7 @@ export function apply(ctx, config) {
 				console.warn(`[local-review-gate] ${exec.name} → ask (plugin profile mutation "${args?.action}" requires the human)`);
 				return askOrDeny(
 					exec,
+					next,
 					`Plugin profile mutation (plugin_manager "${args?.action}") affects the whole profile and requires manual approval.`,
 					`插件配置变更（plugin_manager "${args?.action}"）影响整个 profile，需要人工确认。`
 				);
@@ -1546,8 +1695,9 @@ export function apply(ctx, config) {
 					if (!onlineActive) {
 						return askOrDeny(
 							exec,
+							next,
 							`Local review (local model) verdict for "${exec.name}": ${decision.risk}/${decision.decision} — ${decision.reason}. Approve to run it anyway.`,
-							`本地小模型对「${exec.name}」的判定：${RISK_ZH[decision.risk] ?? decision.risk}风险·${decision.decision === 'allow' ? '建议放行' : '建议拒绝'}——${decision.reason}。点「允许」将照常执行。`
+							`本地小模型对「${exec.name}」的判定：${RISK_ZH[decision.risk] ?? decision.risk}风险·${decision.decision === 'allow' ? '建议放行' : '建议拒绝'}——${decision.reason}。选「允许一次」或「本会话始终允许」并提交即放行。`
 						);
 					}
 				} catch (error) {
@@ -1572,8 +1722,9 @@ export function apply(ctx, config) {
 					console.warn(`[local-review-gate] ${exec.name} → model deny (online ${route}, ${decision.risk}) — escalating to the human`);
 					return askOrDeny(
 						exec,
+						next,
 						`Review model (${route}) denied "${exec.name}" as ${decision.risk} risk: ${decision.reason}. Approve to run it anyway.`,
-						`审查模型（${route}）拒绝工具「${exec.name}」（${RISK_ZH[decision.risk] ?? decision.risk}风险）：${decision.reason}。点「允许」将照常执行。`
+						`审查模型（${route}）拒绝工具「${exec.name}」（${RISK_ZH[decision.risk] ?? decision.risk}风险）：${decision.reason}。选「允许一次」或「本会话始终允许」并提交即放行。`
 					);
 				} catch (error) {
 					if (signal.aborted) return { kind: 'cancel' };
@@ -1588,6 +1739,7 @@ export function apply(ctx, config) {
 			await debugLog(`${exec.name} → ask (all hops unsure)`);
 			return askOrDeny(
 				exec,
+				next,
 				`Local review could not auto-approve tool "${exec.name}"; decide manually.`,
 				`本地审查未能自动放行工具「${exec.name}」，请手动决定。`
 			);
@@ -1600,6 +1752,7 @@ export function apply(ctx, config) {
 			if (onError === 'deny') return denyResult(exec?.name, `internal error: ${message}`);
 			return askOrDeny(
 				exec,
+				next,
 				'Local review gate internal error; decide manually.',
 				'本地审查门内部错误，请手动决定。'
 			);

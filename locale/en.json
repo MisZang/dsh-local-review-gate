@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Local review gate",
-    "description": "Three-hop auto review on tools/pre-execute: deterministic rules → local small model (Ollama/LM Studio) → optional online model → ask human. Zero-token fast path, never fails on reviewer outages.",
+    "description": "Three-hop auto review on tools/pre-execute: deterministic rules → local small model (Ollama/LM Studio) → optional online model → ask human. The verdict card supports always-allow/always-deny session memory, so an identical call never re-asks or re-hops. Zero-token fast path, never fails on reviewer outages.",
     "detail": ""
   }
 }
